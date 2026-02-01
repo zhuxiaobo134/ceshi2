@@ -1,0 +1,1073 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OceanTrack - 国际海运追踪系统</title>
+    
+    <!-- 1. 样式库 TailwindCSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- 2. 图标库 Lucide -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <!-- 3. React 和 Babel -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- 4. SheetJS (用于 Excel 导入) -->
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
+
+    <!-- 5. Google Gemini SDK Import Map -->
+    <script type="importmap">
+    {
+      "imports": {
+        "@google/genai": "https://esm.run/@google/genai"
+      }
+    }
+    </script>
+
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+        .scrollbar-hide::-webkit-scrollbar { display: none; }
+        .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
+        .spinner {
+            border: 3px solid rgba(255,255,255,0.3);
+            border-radius: 50%;
+            border-top: 3px solid white;
+            width: 20px;
+            height: 20px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        /* Timeline styles */
+        .timeline-line { position: absolute; left: 7px; top: 24px; bottom: 0; width: 2px; background-color: #e2e8f0; }
+        .last-item .timeline-line { display: none; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900 antialiased">
+    <div id="root"></div>
+
+    <script type="text/babel" data-type="module">
+        import { GoogleGenAI } from "@google/genai";
+        
+        const { useState, useEffect, useMemo, useRef, Component } = React;
+        const API_URL = 'api.php';
+        
+        // --- Error Boundary (防崩溃护盾) ---
+        class ErrorBoundary extends Component {
+            constructor(props) {
+                super(props);
+                this.state = { hasError: false };
+            }
+
+            static getDerivedStateFromError(error) {
+                return { hasError: true };
+            }
+
+            componentDidCatch(error, errorInfo) {
+                console.error("Uncaught error:", error, errorInfo);
+            }
+
+            handleReset = () => {
+                window.location.reload();
+            }
+
+            handleFactoryReset = async () => {
+                if(confirm("Warning: This will DELETE ALL DATA on the server to fix the crash. Are you sure?")) {
+                    try {
+                        await fetch(API_URL, {
+                            method: 'POST',
+                            headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify([]) // Empty array clears data
+                        });
+                        alert("System reset successful. Reloading...");
+                        window.location.reload();
+                    } catch(e) {
+                        alert("Failed to reset: " + e.message);
+                    }
+                }
+            }
+
+            render() {
+                if (this.state.hasError) {
+                    return (
+                        <div className="min-h-screen flex items-center justify-center bg-red-50 p-4">
+                            <div className="bg-white p-8 rounded-xl shadow-lg max-w-md text-center">
+                                <h1 className="text-red-600 text-xl font-bold mb-4">Something went wrong</h1>
+                                <p className="text-slate-600 mb-6">The application encountered an error. Please try the options below.</p>
+                                <div className="flex flex-col gap-3">
+                                    <button onClick={this.handleReset} className="bg-blue-600 text-white px-6 py-2 rounded-lg font-bold hover:bg-blue-700 transition">
+                                        Refresh Page (Auto Repair)
+                                    </button>
+                                    <button onClick={this.handleFactoryReset} className="bg-red-600 text-white px-6 py-2 rounded-lg font-bold hover:bg-red-700 transition">
+                                        Factory Reset (Delete All Data)
+                                    </button>
+                                </div>
+                                <p className="text-xs text-slate-400 mt-4">Use Factory Reset only if Refresh doesn't work.</p>
+                            </div>
+                        </div>
+                    );
+                }
+
+                return this.props.children;
+            }
+        }
+
+        // --- 图标 Hook ---
+        const useLucide = () => {
+            useEffect(() => {
+                if (window.lucide) window.lucide.createIcons();
+            });
+        };
+
+        // --- 翻译配置 ---
+        const translations = {
+            en: {
+                nav: { brand: 'OceanTrack', admin: 'Admin', exit: 'Exit', rights: 'All rights reserved.' },
+                track: { 
+                    title: 'Track Your Sea Freight', 
+                    sub: 'Real-time visibility by Container No or Marks.', 
+                    ph: 'Enter Container No or Marks', 
+                    btn: 'Track',
+                    noRes: 'No shipments found.',
+                    origin: 'Origin', dest: 'Destination', marks: 'Marks', status: 'Current Status', eta: 'ETA',
+                    historyTitle: 'Shipment History', loc: 'Location', date: 'Date'
+                },
+                login: {
+                    title: 'Admin Login',
+                    ph: 'Enter Password',
+                    btn: 'Login',
+                    err: 'Incorrect password'
+                },
+                admin: { 
+                    title: 'Shipment Manager', 
+                    aiBtn: 'AI Import', 
+                    excelBtn: 'Excel Import',
+                    exportBtn: 'Backup',
+                    restoreBtn: 'Restore',
+                    restoreConfirm: 'Warning: This will overwrite ALL current data with the backup file. Continue?',
+                    newBtn: 'New Shipment', 
+                    search: 'Search...', 
+                    keyBtn: 'Set API Key',
+                    passBtn: 'Change Password',
+                    table: { cont: 'Container', marks: 'Marks Summary', route: 'Route', eta: 'ETA', status: 'Status', act: 'Action', items: 'Items' },
+                    modals: { 
+                        save: 'Save & Update', cancel: 'Cancel', 
+                        aiTitle: 'AI Smart Import', aiDesc: 'Paste text from email/excel', 
+                        excelTitle: 'Batch Import Excel', excelDesc: 'Upload .xlsx or .csv files with headers: Container No, Marks, Origin, Destination, ETA.',
+                        uploadBtn: 'Select File', preview: 'Preview Data', importBtn: 'Import Selected',
+                        selectStatus: 'Select Initial Status',
+                        analyze: 'Analyze', importing: 'Importing...',
+                        apiKeyTitle: 'Configure Gemini API Key', apiKeyDesc: 'Enter your Google Gemini API Key to enable AI features.',
+                        passTitle: 'Change Admin Password', passDesc: 'Set a new password for the admin dashboard.', newPass: 'New Password',
+                        getKey: 'Get API Key here',
+                        editTitle: 'Update Container Status',
+                        inputStatus: 'Status (Custom or Select)', inputLoc: 'Current Location', inputDate: 'Event Time',
+                        historyManage: 'Manage History', historyDelete: 'Delete', noHistory: 'No history events.'
+                    },
+                    batchNotice: 'Update to this container will be logged in history for ALL associated items.',
+                    syncErr: 'Sync Error: Could not connect to server (api.php). Data may not save.',
+                    loading: 'Loading data...'
+                },
+                presets: ['Gate In', 'Loaded on Vessel', 'Departed', 'Arrived at Port', 'Customs Clearance', 'Customs Inspection', 'Released', 'Delivered', 'Empty Return']
+            },
+            zh: {
+                nav: { brand: 'OceanTrack 海运', admin: '后台管理', exit: '退出后台', rights: '保留所有权利。' },
+                track: { 
+                    title: '海运轨迹查询', 
+                    sub: '输入柜号或唛头，实时掌握物流动态。', 
+                    ph: '输入 柜号 (MSKU...) 或 唛头', 
+                    btn: '立即查询',
+                    noRes: '未找到相关运单。',
+                    origin: '发货地', dest: '目的地', marks: '唛头', status: '当前状态', eta: '预计到港',
+                    historyTitle: '物流轨迹详情', loc: '地点', date: '时间'
+                },
+                login: {
+                    title: '后台管理登录',
+                    ph: '输入管理员密码',
+                    btn: '登录',
+                    err: '密码错误'
+                },
+                admin: { 
+                    title: '运单管理系统', 
+                    aiBtn: 'AI 智能导入', 
+                    excelBtn: 'Excel 批量导入',
+                    exportBtn: '数据备份',
+                    restoreBtn: '数据恢复',
+                    restoreConfirm: '警告：此操作将用备份文件覆盖当前所有数据！确定要继续吗？',
+                    newBtn: '新建运单', 
+                    search: '搜索柜号/唛头...', 
+                    keyBtn: '设置 API Key',
+                    passBtn: '修改密码',
+                    table: { cont: '柜号', marks: '唛头摘要', route: '航线', eta: '到港时间', status: '最新状态', act: '操作', items: '件数' },
+                    modals: { 
+                        save: '保存并更新轨迹', cancel: '取消', 
+                        aiTitle: 'AI 智能识别', aiDesc: '直接粘贴邮件或表格内容，自动提取信息', 
+                        excelTitle: 'Excel 批量导入', excelDesc: '上传 .xlsx 或 .csv 文件。表头请包含：柜号, 唛头, 发货地, 目的地, 到港时间。',
+                        uploadBtn: '选择文件', preview: '数据预览', importBtn: '确认导入',
+                        selectStatus: '选择初始状态',
+                        analyze: '智能分析', importing: '导入中...',
+                        apiKeyTitle: '配置 Gemini API Key', apiKeyDesc: '输入您的 Google Gemini API Key 以启用 AI 功能。',
+                        passTitle: '修改管理员密码', passDesc: '设置新的后台管理密码。', newPass: '新密码',
+                        getKey: '点击此处免费获取 Key',
+                        editTitle: '更新柜号状态',
+                        inputStatus: '状态 (可自定义输入)', inputLoc: '当前地点', inputDate: '发生时间',
+                        historyManage: '历史轨迹管理', historyDelete: '删除', noHistory: '暂无历史记录'
+                    },
+                    batchNotice: '注意：修改此处状态将自动写入该柜号所有货物的历史轨迹中。',
+                    syncErr: '同步错误：无法连接到服务器 (api.php)。数据可能无法保存。',
+                    loading: '正在加载数据...'
+                },
+                presets: ['已装柜', '已开船', '运输中', '已到港', '卸船中', '海关查验', '海关放行', '已提柜', '已送达', '已还空柜']
+            }
+        };
+
+        // --- 数据存储服务 (API 版) ---
+        const API_KEY_STORAGE = 'oceantrack_apikey';
+        const AUTH_STORAGE = 'oceantrack_auth';
+        const ADMIN_PASS_STORAGE = 'oceantrack_pass';
+        const DEFAULT_PASS_VAL = 'admin888';
+
+        // --- Gemini AI 服务 ---
+        const runGeminiAI = async (text) => {
+            const apiKey = localStorage.getItem(API_KEY_STORAGE);
+            if (!apiKey) throw new Error("API Key missing");
+
+            const ai = new GoogleGenAI({ apiKey });
+            
+            const schema = {
+                type: "ARRAY",
+                items: {
+                    type: "OBJECT",
+                    properties: {
+                        containerNo: { type: "STRING" },
+                        marks: { type: "STRING" },
+                        origin: { type: "STRING" },
+                        destination: { type: "STRING" },
+                        eta: { type: "STRING" }
+                    },
+                    required: ["containerNo", "marks"]
+                }
+            };
+
+            const response = await ai.models.generateContent({
+                model: 'gemini-2.5-flash',
+                contents: `Extract shipment info from: "${text}". Format dates YYYY-MM-DD.`,
+                config: {
+                    responseMimeType: "application/json",
+                    responseSchema: schema,
+                }
+            });
+            
+            return JSON.parse(response.text);
+        };
+
+        // --- 组件 ---
+        const App = () => {
+            useLucide();
+            const [lang, setLang] = useState('zh');
+            const [view, setView] = useState('track'); // track | admin
+            const [isLoggedIn, setIsLoggedIn] = useState(false);
+            const [logoError, setLogoError] = useState(false); // Check if logo.png exists
+            const t = translations[lang];
+
+            // 状态
+            const [shipments, setShipments] = useState([]);
+            const [isLoading, setIsLoading] = useState(true);
+            const [isSearching, setIsSearching] = useState(false); 
+            const [apiError, setApiError] = useState(false);
+
+            const [query, setQuery] = useState('');
+            const [searchResults, setSearchResults] = useState([]);
+            const [hasSearched, setHasSearched] = useState(false);
+            const [expandedItems, setExpandedItems] = useState({});
+
+            // Admin 状态
+            const [isModalOpen, setIsModalOpen] = useState(false);
+            const [isAIModalOpen, setIsAIModalOpen] = useState(false);
+            const [isExcelModalOpen, setIsExcelModalOpen] = useState(false); 
+            const [isKeyModalOpen, setIsKeyModalOpen] = useState(false);
+            const [isPassModalOpen, setIsPassModalOpen] = useState(false);
+            const [editingItem, setEditingItem] = useState(null); 
+            const [tempHistory, setTempHistory] = useState([]); 
+
+            const [apiKey, setApiKey] = useState(localStorage.getItem(API_KEY_STORAGE) || '');
+            const [currentPass, setCurrentPass] = useState(localStorage.getItem(ADMIN_PASS_STORAGE) || DEFAULT_PASS_VAL);
+            const [loginPass, setLoginPass] = useState('');
+            const [newPassInput, setNewPassInput] = useState('');
+            const [loginError, setLoginError] = useState(false);
+            
+            // AI 状态
+            const [aiInput, setAiInput] = useState('');
+            const [isAnalyzing, setIsAnalyzing] = useState(false);
+
+            // Excel 状态
+            const [excelPreview, setExcelPreview] = useState([]);
+            const [importStatus, setImportStatus] = useState('');
+            
+            // Restore Ref
+            const restoreRef = useRef(null);
+
+            // 初始化加载数据
+            useEffect(() => {
+                fetchData();
+                const sessionAuth = sessionStorage.getItem(AUTH_STORAGE);
+                if(sessionAuth === 'true') setIsLoggedIn(true);
+            }, []);
+
+            useEffect(() => {
+                setImportStatus(t.presets[0]);
+            }, [lang]);
+
+            useEffect(() => {
+                if(editingItem && editingItem.history) {
+                    setTempHistory([...editingItem.history]);
+                } else {
+                    setTempHistory([]);
+                }
+            }, [editingItem]);
+
+            // Helper to get fresh data from server
+            const getLatestData = async () => {
+                try {
+                    const res = await fetch(`${API_URL}?t=${new Date().getTime()}`);
+                    if (!res.ok) throw new Error("API Error");
+                    
+                    const text = await res.text();
+                    let fullData = [];
+                    try {
+                        if (text.trim()) {
+                            fullData = JSON.parse(text);
+                        }
+                    } catch (e) {
+                        console.warn("Invalid JSON, default empty.", e);
+                        fullData = [];
+                    }
+
+                    if (Array.isArray(fullData)) {
+                        // Clean up any potential config items to keep data pure
+                        const shipmentData = fullData.filter(item => item.id !== 'SYSTEM_CONFIG');
+                        setShipments(shipmentData);
+                        setApiError(false);
+                        return shipmentData;
+                    } else {
+                        setShipments([]);
+                        return [];
+                    }
+                } catch (err) {
+                    console.error("Fetch failed", err);
+                    setApiError(true);
+                    setShipments([]);
+                    return [];
+                }
+            };
+
+            const fetchData = async () => {
+                setIsLoading(true);
+                await getLatestData();
+                setIsLoading(false);
+            };
+
+            // Unified persistence function
+            const persistData = async (newShipments) => {
+                setShipments(newShipments); // Optimistic update UI
+                
+                try {
+                    await fetch(API_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(newShipments)
+                    });
+                } catch (err) {
+                    alert(t.admin.syncErr);
+                    console.error(err);
+                }
+            };
+
+            const handleExportBackup = () => {
+                const jsonString = JSON.stringify(shipments, null, 2);
+                const blob = new Blob([jsonString], { type: "application/json" });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = `ocean_track_backup_${new Date().toISOString().slice(0, 10)}.json`;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+            };
+
+            const handleRestoreClick = () => {
+                if(restoreRef.current) restoreRef.current.click();
+            };
+
+            const handleRestoreFile = (e) => {
+                const file = e.target.files[0];
+                if(!file) return;
+                
+                if(!confirm(t.admin.restoreConfirm)) {
+                    e.target.value = '';
+                    return;
+                }
+
+                const reader = new FileReader();
+                reader.onload = async (evt) => {
+                    try {
+                        const data = JSON.parse(evt.target.result);
+                        if(Array.isArray(data)) {
+                            // Filter out config just in case
+                            const cleanData = data.filter(item => item.id !== 'SYSTEM_CONFIG');
+                            await fetch(API_URL, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify(cleanData)
+                            });
+                            alert(lang === 'zh' ? '数据恢复成功！' : 'Data restored successfully!');
+                            window.location.reload();
+                        } else {
+                            alert('Invalid JSON format: Not an array.');
+                        }
+                    } catch(err) {
+                        console.error(err);
+                        alert('Failed to parse JSON file.');
+                    }
+                    e.target.value = '';
+                };
+                reader.readAsText(file);
+            };
+
+            const groupedShipments = useMemo(() => {
+                const map = {};
+                shipments.forEach((s, index) => {
+                    const c = s.containerNo || 'Unknown';
+                    
+                    if (!map[c]) {
+                        map[c] = { 
+                            ...s, 
+                            count: 1, 
+                            allMarks: [s.marks], 
+                            lastIndex: index 
+                        };
+                    } else {
+                        map[c].count++;
+                        map[c].allMarks.push(s.marks);
+                        map[c].lastIndex = index; 
+                    }
+                });
+                // Sort by lastIndex Descending (LIFO)
+                return Object.values(map).sort((a, b) => b.lastIndex - a.lastIndex);
+            }, [shipments]);
+
+            const handleLogin = (e) => {
+                e.preventDefault();
+                if(loginPass === currentPass) {
+                    setIsLoggedIn(true);
+                    sessionStorage.setItem(AUTH_STORAGE, 'true');
+                    setLoginError(false);
+                } else {
+                    setLoginError(true);
+                }
+            };
+
+            const handleSaveNewPass = (e) => {
+                e.preventDefault();
+                if(!newPassInput) return;
+                localStorage.setItem(ADMIN_PASS_STORAGE, newPassInput);
+                setCurrentPass(newPassInput);
+                setIsPassModalOpen(false);
+                setNewPassInput('');
+                alert(lang === 'zh' ? '密码修改成功' : 'Password updated successfully');
+            };
+            
+            const handleLogout = () => {
+                setIsLoggedIn(false);
+                sessionStorage.removeItem(AUTH_STORAGE);
+                setView('track');
+            };
+
+            const handleSearch = async (e) => {
+                e.preventDefault();
+                if(!query) return;
+
+                setIsSearching(true);
+                const latestShipments = await getLatestData();
+                setIsSearching(false);
+
+                const q = query.toLowerCase().trim();
+                const rawMatches = latestShipments.filter(s => 
+                    s.containerNo.toLowerCase().trim().includes(q) || 
+                    s.marks.toLowerCase().trim().includes(q)
+                );
+
+                // Force LIFO for search results
+                const reversedMatches = rawMatches.reverse();
+
+                const finalResults = [];
+                const seenContainers = new Set();
+
+                for (const item of reversedMatches) {
+                    const matchContainer = item.containerNo.toLowerCase().includes(q);
+
+                    if (matchContainer) {
+                        if (!seenContainers.has(item.containerNo)) {
+                            finalResults.push({
+                                ...item,
+                                id: `AGG_${item.containerNo}`, 
+                                marks: lang === 'zh' ? '整柜查询 (Container View)' : 'Container View', 
+                                isAggregated: true
+                            });
+                            seenContainers.add(item.containerNo);
+                        }
+                    } else {
+                        finalResults.push(item);
+                    }
+                }
+
+                setSearchResults(finalResults);
+                setHasSearched(true);
+                
+                if(finalResults.length > 0 && finalResults.length < 3) {
+                    const initExpanded = {};
+                    finalResults.forEach(r => initExpanded[r.id] = true);
+                    setExpandedItems(initExpanded);
+                } else {
+                    setExpandedItems({});
+                }
+            };
+
+            const toggleExpand = (id) => {
+                setExpandedItems(prev => ({ ...prev, [id]: !prev[id] }));
+            };
+
+            const handleDeleteHistory = (idxToDelete) => {
+                setTempHistory(prev => prev.filter((_, i) => i !== idxToDelete));
+            };
+
+            const handleSaveShipment = (e) => {
+                e.preventDefault();
+                const formData = new FormData(e.target);
+                
+                const newContNo = formData.get('containerNo').trim();
+                const newOrigin = formData.get('origin').trim();
+                const newDest = formData.get('destination').trim();
+                const newEta = formData.get('eta');
+                const newStatus = formData.get('status');
+                const newLocation = formData.get('location');
+                
+                const rawDate = formData.get('date');
+                const newDate = rawDate ? rawDate.replace('T', ' ') : new Date().toISOString().slice(0, 16).replace('T', ' ');
+                const newMarks = formData.get('marks'); 
+
+                // LIFO Logic: Remove edited items from their original position
+                // and append them to the end so they become "newest"
+                const listWithoutEdited = editingItem 
+                    ? shipments.filter(s => s.containerNo !== editingItem.containerNo)
+                    : [...shipments];
+
+                if (editingItem) {
+                    const originalItems = shipments.filter(s => s.containerNo === editingItem.containerNo);
+                    const updatedItems = originalItems.map(s => {
+                        let updatedHistory = [...tempHistory];
+                        if (newStatus) {
+                            updatedHistory.push({
+                                status: newStatus,
+                                location: newLocation || newOrigin,
+                                date: newDate
+                            });
+                        }
+                        updatedHistory.sort((a,b) => new Date(b.date) - new Date(a.date));
+                        return {
+                            ...s,
+                            containerNo: newContNo,
+                            origin: newOrigin,
+                            destination: newDest,
+                            eta: newEta,
+                            status: newStatus || s.status, 
+                            history: updatedHistory
+                        };
+                    });
+                    // Append updated items to the end
+                    persistData([...listWithoutEdited, ...updatedItems]);
+                } else {
+                    const newItem = {
+                        id: Math.random().toString(36).substr(2,9),
+                        containerNo: newContNo,
+                        marks: newMarks ? newMarks.trim() : 'N/A',
+                        origin: newOrigin,
+                        destination: newDest,
+                        eta: newEta,
+                        status: newStatus || 'Pending',
+                        history: [
+                            { status: newStatus || 'Pending', date: newDate, location: newOrigin }
+                        ]
+                    };
+                    persistData([...listWithoutEdited, newItem]);
+                }
+                setIsModalOpen(false);
+            };
+
+            const handleDeleteContainer = (containerNo) => {
+                if(confirm(`Are you sure you want to delete Container ${containerNo} and ALL its shipments?`)) {
+                    const list = shipments.filter(s => s.containerNo !== containerNo);
+                    persistData(list);
+                }
+            };
+
+            const handleAI = async () => {
+                if(!aiInput) return;
+                setIsAnalyzing(true);
+                try {
+                    const data = await runGeminiAI(aiInput);
+                    const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+                    const newItems = data.map(item => ({
+                        ...item, 
+                        id: Math.random().toString(36).substr(2,9), 
+                        status: 'Pending', 
+                        history: [{ status: 'Pending', date: now, location: item.origin || 'Origin' }] 
+                    }));
+                    persistData([...shipments, ...newItems]);
+                    alert(`Imported ${data.length} items.`);
+                    setIsAIModalOpen(false);
+                    setAiInput('');
+                } catch (err) {
+                    console.error(err);
+                    alert('AI Error: ' + err.message);
+                } finally {
+                    setIsAnalyzing(false);
+                }
+            };
+
+            const handleFileUpload = (e) => {
+                const file = e.target.files[0];
+                if(!file) return;
+
+                const reader = new FileReader();
+                reader.onload = (evt) => {
+                    const bstr = evt.target.result;
+                    const wb = XLSX.read(bstr, {type:'binary'});
+                    const wsname = wb.SheetNames[0];
+                    const ws = wb.Sheets[wsname];
+                    const data = XLSX.utils.sheet_to_json(ws, {header: 1}); 
+                    
+                    if(data.length < 2) { alert("Invalid Table"); return; }
+                    const headers = data[0].map(h => String(h).trim().toLowerCase());
+                    const rows = data.slice(1);
+                    
+                    const mapIdx = (names) => headers.findIndex(h => names.some(n => h.includes(n)));
+                    const idxCont = mapIdx(['container', '柜号']);
+                    const idxMark = mapIdx(['mark', '唛头']);
+                    const idxOrg = mapIdx(['origin', '发货']);
+                    const idxDest = mapIdx(['dest', '目的']);
+                    const idxEta = mapIdx(['eta', '时间', '到港']);
+
+                    const parsed = rows.map(row => {
+                        if(!row[idxCont] && !row[idxMark]) return null;
+                        let etaDate = row[idxEta];
+                        if(typeof etaDate === 'number') {
+                            const date = new Date((etaDate - (25567 + 2)) * 86400 * 1000);
+                            etaDate = date.toISOString().split('T')[0];
+                        }
+                        const org = row[idxOrg] ? String(row[idxOrg]) : '';
+                        return {
+                            id: Math.random().toString(36).substr(2,9),
+                            containerNo: row[idxCont] ? String(row[idxCont]) : 'Unknown',
+                            marks: row[idxMark] ? String(row[idxMark]) : 'N/A',
+                            origin: org,
+                            destination: row[idxDest] ? String(row[idxDest]) : '',
+                            eta: etaDate ? String(etaDate) : ''
+                        };
+                    }).filter(Boolean);
+                    setExcelPreview(parsed);
+                };
+                reader.readAsBinaryString(file);
+            };
+
+            const confirmExcelImport = () => {
+                const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+                const newItems = excelPreview.map(item => ({
+                    ...item,
+                    status: importStatus,
+                    history: [{ status: importStatus, date: now, location: item.origin || 'Origin' }]
+                }));
+                persistData([...shipments, ...newItems]);
+                setIsExcelModalOpen(false);
+                setExcelPreview([]);
+            };
+
+            const saveApiKey = () => {
+                localStorage.setItem(API_KEY_STORAGE, apiKey);
+                setIsKeyModalOpen(false);
+            };
+
+            if (view === 'admin' && !isLoggedIn) {
+                return (
+                    <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
+                        <div className="bg-white p-8 rounded-xl shadow-lg w-full max-w-sm">
+                            <h2 className="text-xl font-bold mb-6 text-center text-slate-800">{t.login.title}</h2>
+                            <form onSubmit={handleLogin}>
+                                <input type="password" value={loginPass} onChange={e => setLoginPass(e.target.value)} placeholder={t.login.ph} className="w-full border p-3 rounded-lg mb-4"/>
+                                {loginError && <p className="text-red-500 text-sm mb-4">{t.login.err}</p>}
+                                <button className="w-full bg-blue-900 text-white py-3 rounded-lg font-bold">{t.login.btn}</button>
+                                <button type="button" onClick={() => setView('track')} className="w-full mt-4 text-slate-500 text-sm hover:underline">{t.admin.modals.cancel}</button>
+                            </form>
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="min-h-screen flex flex-col">
+                    <nav className="bg-white border-b sticky top-0 z-50 px-4 h-16 flex items-center justify-between">
+                        <div className="flex items-center gap-2 font-bold text-xl text-blue-900 cursor-pointer" onClick={() => setView('track')}>
+                             {/* Automatic Logo Loading with Fallback */}
+                             {!logoError ? (
+                                <img 
+                                    src="logo.png" 
+                                    alt={t.nav.brand} 
+                                    className="h-10 w-auto object-contain" 
+                                    onError={() => setLogoError(true)} 
+                                />
+                             ) : (
+                                <>
+                                    <i data-lucide="ship" className="w-6 h-6"></i> {t.nav.brand}
+                                </>
+                             )}
+                        </div>
+                        <div className="flex items-center gap-4 text-sm font-medium">
+                            <button onClick={() => setLang(l => l === 'zh' ? 'en' : 'zh')} className="bg-slate-100 px-3 py-1 rounded-full">{lang === 'zh' ? 'English' : '中文'}</button>
+                            <button onClick={() => isLoggedIn ? handleLogout() : setView(v => v === 'track' ? 'admin' : 'track')} className={view === 'track' ? 'text-slate-500' : 'text-red-500'}>{view === 'track' ? t.nav.admin : t.nav.exit}</button>
+                        </div>
+                    </nav>
+
+                    <main className="flex-1">
+                        {/* Loading / Error States */}
+                        {isLoading && (
+                            <div className="flex items-center justify-center p-10 text-slate-500 gap-2">
+                                <div className="spinner border-slate-400 border-t-blue-600 w-6 h-6"></div> {t.admin.loading}
+                            </div>
+                        )}
+                        {!isLoading && apiError && (
+                            <div className="bg-red-50 text-red-700 p-4 text-center">
+                                {t.admin.syncErr}
+                            </div>
+                        )}
+
+                        {!isLoading && !apiError && view === 'track' && (
+                            <div>
+                                <div className="bg-blue-900 text-white py-20 px-4 text-center">
+                                    <h1 className="text-4xl font-bold mb-4">{t.track.title}</h1>
+                                    <p className="text-blue-200 mb-8">{t.track.sub}</p>
+                                    <form onSubmit={handleSearch} className="max-w-lg mx-auto relative">
+                                        <input value={query} onChange={e => setQuery(e.target.value)} placeholder={t.track.ph} className="w-full pl-12 pr-4 py-4 rounded-full text-slate-900 shadow-lg outline-none focus:ring-4 focus:ring-blue-500/50"/>
+                                        <i data-lucide="search" className="absolute left-4 top-4 text-slate-400"></i>
+                                        <button disabled={isSearching} className="absolute right-2 top-2 bottom-2 bg-blue-600 hover:bg-blue-700 px-6 rounded-full font-bold disabled:opacity-70 disabled:cursor-not-allowed flex items-center justify-center min-w-[100px]">
+                                            {isSearching ? <div className="spinner w-5 h-5 border-2 border-white/30 border-t-white"></div> : t.track.btn}
+                                        </button>
+                                    </form>
+                                </div>
+
+                                <div className="max-w-4xl mx-auto p-6 space-y-6">
+                                    {hasSearched && searchResults.length === 0 && (
+                                        <div className="text-center text-slate-500 py-10 bg-white rounded-xl border"><p>{t.track.noRes}</p></div>
+                                    )}
+                                    {searchResults.map(item => (
+                                        <div key={item.id} className="bg-white rounded-xl shadow-sm border overflow-hidden hover:shadow-md transition">
+                                            <div className="bg-slate-50 px-6 py-4 border-b flex justify-between items-center cursor-pointer" onClick={() => toggleExpand(item.id)}>
+                                                <div className="flex items-center gap-3">
+                                                    <span className="font-mono font-bold text-lg text-blue-900">{item.containerNo}</span>
+                                                    <i data-lucide={expandedItems[item.id] ? "chevron-up" : "chevron-down"} className="w-4 h-4 text-slate-400"></i>
+                                                </div>
+                                                <span className="text-sm font-bold px-3 py-1 bg-blue-100 text-blue-700 rounded-full">{item.status}</span>
+                                            </div>
+                                            
+                                            <div className="p-6">
+                                                <div className="grid md:grid-cols-3 gap-6 items-center mb-6">
+                                                    <div>
+                                                        <p className="text-xs text-slate-500 uppercase">{t.track.marks}</p>
+                                                        <p className="font-semibold">{item.marks}</p>
+                                                    </div>
+                                                    <div className="col-span-2 flex items-center gap-4">
+                                                        <div className="flex-1 text-center">
+                                                            <p className="text-xs text-slate-500">{t.track.origin}</p>
+                                                            <p className="font-bold text-lg">{item.origin}</p>
+                                                        </div>
+                                                        <div className="flex-1 flex flex-col items-center">
+                                                            <div className="h-0.5 w-full bg-slate-300 relative">
+                                                                <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-slate-50 p-1 rounded-full border">
+                                                                    <i data-lucide="ship" className="w-4 h-4 text-blue-500"></i>
+                                                                </div>
+                                                            </div>
+                                                            <p className="text-xs text-green-600 mt-2">{t.track.eta}: {item.eta}</p>
+                                                        </div>
+                                                        <div className="flex-1 text-center">
+                                                            <p className="text-xs text-slate-500">{t.track.dest}</p>
+                                                            <p className="font-bold text-lg">{item.destination}</p>
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                {/* Timeline */}
+                                                {expandedItems[item.id] && (
+                                                    <div className="mt-8 pt-6 border-t">
+                                                        <h4 className="font-bold text-slate-800 mb-4">{t.track.historyTitle}</h4>
+                                                        <div className="relative pl-2">
+                                                            {item.history && item.history.length > 0 ? (
+                                                                item.history.map((h, idx) => (
+                                                                    <div key={idx} className={`relative pl-8 pb-8 ${idx === item.history.length - 1 ? 'last-item' : ''}`}>
+                                                                        <div className="timeline-line"></div>
+                                                                        <div className="absolute left-0 top-1 w-4 h-4 rounded-full border-2 border-white shadow-sm" style={{backgroundColor: idx === 0 ? '#2563eb' : '#94a3b8'}}></div>
+                                                                        
+                                                                        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-baseline">
+                                                                            <span className={`font-bold ${idx === 0 ? 'text-blue-700' : 'text-slate-600'}`}>{h.status}</span>
+                                                                            <span className="text-xs text-slate-400 font-mono">{h.date}</span>
+                                                                        </div>
+                                                                        <div className="text-sm text-slate-500 mt-1 flex items-center gap-1">
+                                                                            <i data-lucide="map-pin" className="w-3 h-3"></i> {h.location || 'Unknown'}
+                                                                        </div>
+                                                                    </div>
+                                                                ))
+                                                            ) : (
+                                                                <div className="text-slate-400 text-sm">No history available.</div>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+
+                        {!isLoading && !apiError && view === 'admin' && (
+                            <div className="bg-slate-100 min-h-[calc(100vh-64px)] p-6">
+                                <div className="max-w-6xl mx-auto">
+                                    <div className="flex justify-between items-center mb-6">
+                                        <h2 className="text-2xl font-bold text-slate-800">{t.admin.title}</h2>
+                                        <div className="flex gap-2">
+                                            <button onClick={() => setIsPassModalOpen(true)} className="flex items-center gap-1 bg-slate-300 hover:bg-slate-400 text-slate-800 px-4 py-2 rounded-lg text-sm"><i data-lucide="lock" className="w-4 h-4"></i> {t.admin.passBtn}</button>
+                                            <button onClick={() => setIsKeyModalOpen(true)} className="flex items-center gap-1 bg-slate-800 text-white px-4 py-2 rounded-lg text-sm"><i data-lucide="key" className="w-4 h-4"></i> {t.admin.keyBtn}</button>
+                                            
+                                            {/* Backup & Restore */}
+                                            <button onClick={handleExportBackup} className="flex items-center gap-1 bg-teal-600 hover:bg-teal-700 text-white px-4 py-2 rounded-lg text-sm" title={t.admin.exportBtn}><i data-lucide="download" className="w-4 h-4"></i> </button>
+                                            <input type="file" ref={restoreRef} style={{display:'none'}} accept=".json" onChange={handleRestoreFile} />
+                                            <button onClick={handleRestoreClick} className="flex items-center gap-1 bg-orange-600 hover:bg-orange-700 text-white px-4 py-2 rounded-lg text-sm" title={t.admin.restoreBtn}><i data-lucide="upload" className="w-4 h-4"></i> </button>
+                                            
+                                            <button onClick={() => setIsExcelModalOpen(true)} className="flex items-center gap-1 bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg text-sm"><i data-lucide="sheet" className="w-4 h-4"></i> {t.admin.excelBtn}</button>
+                                            <button onClick={() => setIsAIModalOpen(true)} className="flex items-center gap-1 bg-purple-600 hover:bg-purple-700 text-white px-4 py-2 rounded-lg text-sm"><i data-lucide="sparkles" className="w-4 h-4"></i> {t.admin.aiBtn}</button>
+                                            <button onClick={() => { setEditingItem(null); setIsModalOpen(true); }} className="flex items-center gap-1 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm"><i data-lucide="plus" className="w-4 h-4"></i> {t.admin.newBtn}</button>
+                                        </div>
+                                    </div>
+
+                                    <div className="bg-white rounded-xl shadow overflow-hidden">
+                                        <table className="w-full text-sm text-left">
+                                            <thead className="bg-slate-50 text-slate-500 uppercase font-medium">
+                                                <tr>
+                                                    <th className="px-6 py-4">{t.admin.table.cont}</th>
+                                                    <th className="px-6 py-4">{t.admin.table.marks}</th>
+                                                    <th className="px-6 py-4">{t.admin.table.items}</th>
+                                                    <th className="px-6 py-4">{t.admin.table.route}</th>
+                                                    <th className="px-6 py-4">{t.admin.table.status}</th>
+                                                    <th className="px-6 py-4 text-right">{t.admin.table.act}</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y">
+                                                {groupedShipments.map(s => (
+                                                    <tr key={s.containerNo} className="hover:bg-slate-50">
+                                                        <td className="px-6 py-4 font-mono font-medium text-blue-600">{s.containerNo}</td>
+                                                        <td className="px-6 py-4 max-w-xs truncate" title={s.allMarks.join(', ')}>{s.allMarks.slice(0, 3).join(', ')}{s.allMarks.length > 3 ? `...` : ''}</td>
+                                                        <td className="px-6 py-4 font-bold text-slate-600">{s.count}</td>
+                                                        <td className="px-6 py-4 text-slate-500">{s.origin} → {s.destination}</td>
+                                                        <td className="px-6 py-4"><span className="px-2 py-1 bg-slate-100 rounded text-xs">{s.status}</span></td>
+                                                        <td className="px-6 py-4 text-right">
+                                                            <button onClick={() => { setEditingItem(s); setIsModalOpen(true); }} className="text-blue-600 hover:underline mr-3">Edit</button>
+                                                            <button onClick={() => handleDeleteContainer(s.containerNo)} className="text-red-600 hover:underline">Delete</button>
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                        {groupedShipments.length === 0 && <div className="p-8 text-center text-slate-400">Empty</div>}
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </main>
+
+                    <footer className="bg-slate-900 text-slate-500 py-6 text-center text-xs">{t.nav.rights}</footer>
+
+                    {/* Modals */}
+                    
+                    {/* 1. Edit/New Modal */}
+                    {isModalOpen && (
+                        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50 overflow-y-auto">
+                            <div className="bg-white rounded-xl p-6 w-full max-w-md my-8">
+                                <h3 className="text-lg font-bold mb-4">{editingItem ? `${t.admin.modals.editTitle}: ${editingItem.containerNo}` : t.admin.newBtn}</h3>
+                                {editingItem && (
+                                    <div className="mb-4 bg-amber-50 text-amber-700 p-3 rounded text-sm flex gap-2">
+                                        <i data-lucide="alert-circle" className="w-4 h-4 shrink-0 mt-0.5"></i>
+                                        {t.admin.batchNotice}
+                                    </div>
+                                )}
+                                <form onSubmit={handleSaveShipment} className="space-y-3">
+                                    <input name="containerNo" required defaultValue={editingItem?.containerNo} placeholder={t.admin.table.cont} className="w-full border p-2 rounded" />
+                                    
+                                    {!editingItem && (
+                                        <input name="marks" required placeholder={t.admin.table.marks} className="w-full border p-2 rounded" />
+                                    )}
+
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <input name="origin" defaultValue={editingItem?.origin} placeholder={t.track.origin} className="w-full border p-2 rounded" />
+                                        <input name="destination" defaultValue={editingItem?.destination} placeholder={t.track.dest} className="w-full border p-2 rounded" />
+                                    </div>
+                                    <div className="mb-2">
+                                        <label className="text-xs text-slate-500 block mb-1">{t.track.eta}</label>
+                                        <input name="eta" type="date" defaultValue={editingItem?.eta} className="w-full border p-2 rounded" />
+                                    </div>
+
+                                    <div className="border-t pt-3 mt-3">
+                                        <p className="text-sm font-bold text-slate-800 mb-2">Update Status & History</p>
+                                        <div className="space-y-2">
+                                            <input list="status-list" name="status" defaultValue="" placeholder={t.admin.modals.inputStatus} className="w-full border p-2 rounded border-blue-300" />
+                                            <datalist id="status-list">
+                                                {t.presets.map(p => <option key={p} value={p} />)}
+                                            </datalist>
+
+                                            <div className="grid grid-cols-2 gap-2">
+                                                <input name="location" defaultValue={editingItem?.history?.[0]?.location || editingItem?.origin} placeholder={t.admin.modals.inputLoc} className="w-full border p-2 rounded" />
+                                                <input name="date" type="datetime-local" defaultValue={new Date().toISOString().slice(0, 16)} className="w-full border p-2 rounded" />
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {editingItem && (
+                                        <div className="border-t pt-3 mt-3">
+                                            <p className="text-sm font-bold text-slate-800 mb-2">{t.admin.modals.historyManage}</p>
+                                            <div className="max-h-40 overflow-y-auto border rounded bg-slate-50 text-xs">
+                                                {tempHistory.length > 0 ? (
+                                                    tempHistory.map((h, i) => (
+                                                        <div key={i} className="flex justify-between items-center p-2 border-b last:border-0 hover:bg-white">
+                                                            <div>
+                                                                <span className="font-bold text-blue-700">{h.status}</span>
+                                                                <span className="text-slate-500 ml-2">{h.date}</span>
+                                                            </div>
+                                                            <button type="button" onClick={() => handleDeleteHistory(i)} className="text-red-500 hover:text-red-700 px-2">
+                                                                {t.admin.modals.historyDelete}
+                                                            </button>
+                                                        </div>
+                                                    ))
+                                                ) : (
+                                                    <div className="p-4 text-center text-slate-400">{t.admin.modals.noHistory}</div>
+                                                )}
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    <div className="flex gap-2 mt-4">
+                                        <button type="button" onClick={() => setIsModalOpen(false)} className="flex-1 py-2 bg-slate-200 rounded">{t.admin.modals.cancel}</button>
+                                        <button className="flex-1 py-2 bg-blue-600 text-white rounded">{t.admin.modals.save}</button>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* 2. AI Modal */}
+                    {isAIModalOpen && (
+                        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+                            <div className="bg-white rounded-xl p-6 w-full max-w-lg">
+                                <h3 className="text-lg font-bold mb-2 text-purple-700 flex items-center gap-2">
+                                    <i data-lucide="sparkles"></i> {t.admin.modals.aiTitle}
+                                </h3>
+                                <p className="text-sm text-slate-500 mb-4">{t.admin.modals.aiDesc}</p>
+                                <textarea value={aiInput} onChange={e => setAiInput(e.target.value)} className="w-full h-32 border p-3 rounded-lg mb-4 text-sm" placeholder="Paste email content, excel rows, or chat logs here..."></textarea>
+                                <div className="flex gap-2">
+                                    <button onClick={() => setIsAIModalOpen(false)} className="flex-1 py-2 bg-slate-200 rounded">{t.admin.modals.cancel}</button>
+                                    <button onClick={handleAI} disabled={isAnalyzing} className="flex-1 py-2 bg-purple-600 text-white rounded font-bold flex justify-center items-center gap-2">{isAnalyzing ? t.admin.modals.importing : t.admin.modals.analyze}</button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* 3. Excel Modal */}
+                    {isExcelModalOpen && (
+                        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+                            <div className="bg-white rounded-xl p-6 w-full max-w-lg">
+                                <h3 className="text-lg font-bold mb-2 text-green-700 flex items-center gap-2"><i data-lucide="sheet"></i> {t.admin.modals.excelTitle}</h3>
+                                <p className="text-sm text-slate-500 mb-4">{t.admin.modals.excelDesc}</p>
+                                
+                                <div className="mb-4">
+                                    <label className="text-xs font-bold text-slate-700 block mb-1">{t.admin.modals.selectStatus}</label>
+                                    <select value={importStatus} onChange={e => setImportStatus(e.target.value)} className="w-full border p-2 rounded text-sm">
+                                        {t.presets.map(p => <option key={p} value={p}>{p}</option>)}
+                                    </select>
+                                </div>
+
+                                <input type="file" accept=".xlsx,.xls,.csv" onChange={handleFileUpload} className="block w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-green-50 file:text-green-700 hover:file:bg-green-100"/>
+                                {excelPreview.length > 0 && (
+                                    <div className="mt-4 max-h-48 overflow-y-auto border rounded text-xs">
+                                        <table className="w-full text-left">
+                                            <thead className="bg-slate-50 sticky top-0"><tr><th className="p-2">Container</th><th className="p-2">Marks</th><th className="p-2">ETA</th></tr></thead>
+                                            <tbody>{excelPreview.map((r, i) => (<tr key={i} className="border-t"><td className="p-2 font-mono">{r.containerNo}</td><td className="p-2">{r.marks}</td><td className="p-2">{r.eta}</td></tr>))}</tbody>
+                                        </table>
+                                    </div>
+                                )}
+                                <div className="flex gap-2 mt-6">
+                                    <button onClick={() => { setIsExcelModalOpen(false); setExcelPreview([]); }} className="flex-1 py-2 bg-slate-200 rounded">{t.admin.modals.cancel}</button>
+                                    <button onClick={confirmExcelImport} disabled={excelPreview.length === 0} className="flex-1 py-2 bg-green-600 text-white rounded font-bold disabled:opacity-50">{t.admin.modals.importBtn}</button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* 4. API Key Modal */}
+                    {isKeyModalOpen && (
+                        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+                            <div className="bg-white rounded-xl p-6 w-full max-w-md">
+                                <h3 className="text-lg font-bold mb-2">{t.admin.modals.apiKeyTitle}</h3>
+                                <p className="text-sm text-slate-500 mb-4">{t.admin.modals.apiKeyDesc}</p>
+                                <input type="password" value={apiKey} onChange={e => setApiKey(e.target.value)} placeholder="AIzaSy..." className="w-full border p-3 rounded-lg mb-4 font-mono text-sm" />
+                                <div className="flex flex-col gap-2">
+                                    <a href="https://aistudio.google.com/app/apikey" target="_blank" className="text-center text-xs text-blue-600 hover:underline mb-2">{t.admin.modals.getKey}</a>
+                                    <div className="flex gap-2">
+                                        <button onClick={() => setIsKeyModalOpen(false)} className="flex-1 py-2 bg-slate-200 rounded">{t.admin.modals.cancel}</button>
+                                        <button onClick={saveApiKey} className="flex-1 py-2 bg-slate-800 text-white rounded font-bold">Save Key</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* 5. Change Password Modal */}
+                    {isPassModalOpen && (
+                        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+                            <div className="bg-white rounded-xl p-6 w-full max-w-md">
+                                <h3 className="text-lg font-bold mb-2">{t.admin.modals.passTitle}</h3>
+                                <p className="text-sm text-slate-500 mb-4">{t.admin.modals.passDesc}</p>
+                                <form onSubmit={handleSaveNewPass}>
+                                    <input type="password" value={newPassInput} onChange={e => setNewPassInput(e.target.value)} placeholder={t.admin.modals.newPass} required className="w-full border p-3 rounded-lg mb-4" />
+                                    <div className="flex gap-2">
+                                        <button type="button" onClick={() => setIsPassModalOpen(false)} className="flex-1 py-2 bg-slate-200 rounded">{t.admin.modals.cancel}</button>
+                                        <button className="flex-1 py-2 bg-slate-800 text-white rounded font-bold">{t.admin.modals.save}</button>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(
+            <ErrorBoundary>
+                <App />
+            </ErrorBoundary>
+        );
+    </script>
+</body>
+</html>
